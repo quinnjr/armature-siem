@@ -255,6 +255,7 @@ impl SiemClient {
                 | SiemError::Serialization(_)
                 | SiemError::UrlParse(_)
                 | SiemError::BatchFull(_)
+                | SiemError::InvalidTimestamp(_)
         )
     }
 
@@ -333,6 +334,22 @@ impl Drop for SiemClient {
 /// and is unrelated to the actual request path/endpoint configured.
 #[cfg(feature = "http")]
 const SENTINEL_SIGNED_RESOURCE: &str = "/api/logs";
+
+/// Render `date` (converted to UTC) as an RFC 1123 HTTP date, e.g.
+/// `Mon, 15 Jan 2024 12:00:00 GMT`, for the Sentinel `x-ms-date` header and
+/// its signature (the same bytes chrono's `%a, %d %b %Y %H:%M:%S GMT` wrote).
+#[cfg(feature = "http")]
+fn rfc1123_date(date: time::OffsetDateTime) -> SiemResult<String> {
+    const RFC1123: &[time::format_description::BorrowedFormatItem<'_>] = time::macros::format_description!(
+        "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+    );
+    date.checked_to_offset(time::UtcOffset::UTC)
+        .ok_or_else(|| SiemError::InvalidTimestamp(format!("{date} is out of range in UTC")))?
+        .format(RFC1123)
+        .map_err(|e| {
+            SiemError::InvalidTimestamp(format!("cannot format {date} as an HTTP date: {e}"))
+        })
+}
 
 /// Per-request Azure Sentinel `SharedKey` signing material.
 #[cfg(feature = "http")]
@@ -466,13 +483,13 @@ impl HttpTransport {
     fn sentinel_signature(
         sentinel: &SentinelAuth,
         content_length: usize,
-        date: chrono::DateTime<chrono::Utc>,
+        date: time::OffsetDateTime,
     ) -> SiemResult<(String, String)> {
         use base64::Engine as _;
         use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
-        let rfc1123_date = date.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let rfc1123_date = rfc1123_date(date)?;
         let canonical = format!(
             "POST\n{}\napplication/json\nx-ms-date:{}\n{}",
             content_length, rfc1123_date, SENTINEL_SIGNED_RESOURCE
@@ -512,13 +529,13 @@ impl HttpTransport {
     /// makes Sentinel `SharedKey` signing deterministic and testable
     /// without threading a clock through the public `SiemTransport::send`
     /// signature: production code always calls this via `send` with
-    /// `Utc::now()`, while tests can pin a fixed date to reproduce an
+    /// `OffsetDateTime::now_utc()`, while tests can pin a fixed date to reproduce an
     /// exact expected signature.
     async fn send_at(
         &self,
         data: &str,
         content_type: &str,
-        date: chrono::DateTime<chrono::Utc>,
+        date: time::OffsetDateTime,
     ) -> SiemResult<()> {
         let body: Vec<u8> = if self.compression {
             Self::gzip_compress(data)?
@@ -578,7 +595,8 @@ impl HttpTransport {
 #[async_trait]
 impl SiemTransport for HttpTransport {
     async fn send(&self, data: &str, content_type: &str) -> SiemResult<()> {
-        self.send_at(data, content_type, chrono::Utc::now()).await
+        self.send_at(data, content_type, time::OffsetDateTime::now_utc())
+            .await
     }
 
     async fn close(&self) -> SiemResult<()> {
@@ -696,7 +714,7 @@ impl TcpTransport {
         tls_verify: bool,
         ca_cert_path: &Option<String>,
     ) -> SiemResult<tokio_rustls::TlsConnector> {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
 
         if !tls_verify {
             #[cfg(feature = "dangerous-insecure-tls")]
@@ -910,9 +928,9 @@ mod tests {
         use crate::config::SiemConfig;
         use armature_testkit::{StubResponse, StubServer};
         use base64::Engine as _;
-        use chrono::{TimeZone, Utc};
         use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
+        use time::macros::datetime;
 
         /// A known Azure Sentinel SharedKey signing vector, computed
         /// independently of `HttpTransport`'s implementation so the test
@@ -938,6 +956,19 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
         }
 
+        #[test]
+        fn rfc1123_date_matches_the_chrono_format() {
+            assert_eq!(
+                rfc1123_date(datetime!(2024-01-15 12:00:00 UTC)).unwrap(),
+                "Mon, 15 Jan 2024 12:00:00 GMT"
+            );
+            // Single-digit day is zero-padded; non-UTC input is shown in GMT.
+            assert_eq!(
+                rfc1123_date(datetime!(2024-03-05 01:02:03.999 +02:00)).unwrap(),
+                "Mon, 04 Mar 2024 23:02:03 GMT"
+            );
+        }
+
         #[tokio::test]
         async fn signs_sentinel_requests_with_shared_key_hmac() {
             let server = StubServer::start_single(StubResponse::new(200, "")).await;
@@ -960,7 +991,7 @@ mod tests {
 
             // Fixed date, injected via the internal seam, so the signature
             // is fully reproducible.
-            let fixed_date = Utc.with_ymd_and_hms(2024, 1, 15, 12, 0, 0).unwrap();
+            let fixed_date = datetime!(2024-01-15 12:00:00 UTC);
 
             let body = r#"{"event":"test"}"#;
             transport
@@ -968,7 +999,7 @@ mod tests {
                 .await
                 .expect("send should succeed against stub server");
 
-            let rfc1123_date = fixed_date.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+            let rfc1123_date = "Mon, 15 Jan 2024 12:00:00 GMT".to_string();
             let expected_sig = expected_signature(&shared_key_b64, body.len(), &rfc1123_date);
             let expected_auth = format!("SharedKey {}:{}", workspace_id, expected_sig);
 
@@ -1013,7 +1044,7 @@ mod tests {
 
             let transport = HttpTransport::new(&config).expect("build sentinel transport");
 
-            let fixed_date = Utc.with_ymd_and_hms(2024, 1, 15, 12, 0, 0).unwrap();
+            let fixed_date = datetime!(2024-01-15 12:00:00 UTC);
 
             let body = r#"{"event":"test"}"#;
             transport
@@ -1021,7 +1052,7 @@ mod tests {
                 .await
                 .expect("send should succeed against stub server");
 
-            let rfc1123_date = fixed_date.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+            let rfc1123_date = "Mon, 15 Jan 2024 12:00:00 GMT".to_string();
 
             let recorded = server.assert_received("POST", "/");
             assert_eq!(recorded.header("Content-Encoding"), Some("gzip"));
@@ -1397,12 +1428,12 @@ mod tests {
         let key_der =
             rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
 
-        // Pin the ring provider explicitly: under `--features full` both the
-        // `ring` and `aws-lc-rs` rustls backends can be present, which makes the
-        // process-default provider ambiguous. The production connector pins ring
+        // Pin the aws-lc-rs provider explicitly: under `--features full` both
+        // the `ring` and `aws-lc-rs` rustls backends can be present, which makes
+        // the process-default provider ambiguous. The production connector pins it
         // the same way (see `build_tls_connector`).
         let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
