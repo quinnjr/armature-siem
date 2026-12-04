@@ -696,7 +696,7 @@ impl TcpTransport {
         tls_verify: bool,
         ca_cert_path: &Option<String>,
     ) -> SiemResult<tokio_rustls::TlsConnector> {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
 
         if !tls_verify {
             #[cfg(feature = "dangerous-insecure-tls")]
@@ -1397,12 +1397,12 @@ mod tests {
         let key_der =
             rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
 
-        // Pin the ring provider explicitly: under `--features full` both the
-        // `ring` and `aws-lc-rs` rustls backends can be present, which makes the
-        // process-default provider ambiguous. The production connector pins ring
+        // Pin the aws-lc-rs provider explicitly: under `--features full` both
+        // the `ring` and `aws-lc-rs` rustls backends can be present, which makes
+        // the process-default provider ambiguous. The production connector pins it
         // the same way (see `build_tls_connector`).
         let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
