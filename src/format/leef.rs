@@ -5,7 +5,7 @@
 //! Format: LEEF:Version|Vendor|Product|Version|EventID|<tab-delimited attributes>
 
 use super::EventFormatter;
-use crate::{SiemConfig, SiemEvent, SiemResult};
+use crate::{SiemConfig, SiemError, SiemEvent, SiemResult};
 
 /// LEEF (Log Event Extended Format) formatter
 ///
@@ -28,11 +28,14 @@ impl LeefFormatter {
     }
 
     /// Build the LEEF attributes string (tab-delimited key=value pairs)
-    fn build_attributes(event: &SiemEvent) -> String {
+    fn build_attributes(event: &SiemEvent) -> SiemResult<String> {
         let mut attrs = Vec::new();
 
         // Time stamp
-        attrs.push(format!("devTime={}", event.timestamp.to_rfc3339()));
+        let dev_time = crate::rfc3339::format_offset(event.timestamp).ok_or_else(|| {
+            SiemError::InvalidTimestamp(format!("{} is out of range in UTC", event.timestamp))
+        })?;
+        attrs.push(format!("devTime={dev_time}"));
 
         // Severity mapping for QRadar
         attrs.push(format!("sev={}", event.severity.as_cef_severity()));
@@ -161,7 +164,7 @@ impl LeefFormatter {
             ));
         }
 
-        attrs.join("\t")
+        Ok(attrs.join("\t"))
     }
 }
 
@@ -174,7 +177,7 @@ impl EventFormatter for LeefFormatter {
             Self::escape_header(&config.cef_product),
             Self::escape_header(&config.cef_version),
             Self::escape_header(&event.event_type),
-            Self::build_attributes(event)
+            Self::build_attributes(event)?
         );
 
         Ok(leef)
@@ -228,5 +231,16 @@ mod tests {
     fn test_leef_escape() {
         assert_eq!(LeefFormatter::escape_header("test|pipe"), "test\\|pipe");
         assert_eq!(LeefFormatter::escape_value("key=value"), "key\\=value");
+    }
+
+    #[test]
+    fn test_leef_dev_time_matches_chrono_to_rfc3339() {
+        let event =
+            sample_event().with_timestamp(time::macros::datetime!(2026-01-02 03:04:05.1234 UTC));
+        let result = LeefFormatter.format(&event, &sample_config()).unwrap();
+        assert!(
+            result.contains("devTime=2026-01-02T03:04:05.123400+00:00\t"),
+            "{result}"
+        );
     }
 }

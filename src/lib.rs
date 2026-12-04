@@ -147,6 +147,7 @@ pub mod error;
 pub mod event;
 pub mod format;
 pub mod provider;
+mod rfc3339;
 
 pub use client::*;
 pub use config::*;

@@ -3,7 +3,7 @@
 //! Formats events according to RFC 5424 (The Syslog Protocol)
 
 use super::EventFormatter;
-use crate::{SiemConfig, SiemEvent, SiemResult, SyslogFacility};
+use crate::{SiemConfig, SiemError, SiemEvent, SiemResult, SyslogFacility};
 
 /// Syslog RFC 5424 formatter
 pub struct SyslogFormatter;
@@ -108,7 +108,9 @@ impl EventFormatter for SyslogFormatter {
 
         let pri = Self::calculate_pri(config.syslog_facility, event.severity.as_syslog_severity());
         let version = 1;
-        let timestamp = event.timestamp.to_rfc3339();
+        let timestamp = crate::rfc3339::format_offset(event.timestamp).ok_or_else(|| {
+            SiemError::InvalidTimestamp(format!("{} is out of range in UTC", event.timestamp))
+        })?;
         let hostname = Self::get_hostname();
         let app_name = &config.app_name;
         let proc_id = std::process::id();
@@ -195,6 +197,17 @@ mod tests {
         assert_eq!(
             SyslogFormatter::escape_sd_value("test]bracket"),
             "test\\]bracket"
+        );
+    }
+
+    #[test]
+    fn test_syslog_timestamp_matches_chrono_to_rfc3339() {
+        let event =
+            sample_event().with_timestamp(time::macros::datetime!(2026-01-02 03:04:05.1234 UTC));
+        let result = SyslogFormatter.format(&event, &sample_config()).unwrap();
+        assert!(
+            result.contains(" 2026-01-02T03:04:05.123400+00:00 "),
+            "{result}"
         );
     }
 }

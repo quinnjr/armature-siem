@@ -34,7 +34,9 @@ impl CefFormatter {
         let mut ext = Vec::new();
 
         // Standard CEF extension fields
-        ext.push(format!("rt={}", event.timestamp.timestamp_millis()));
+        // Milliseconds since the epoch, floored like chrono's `timestamp_millis`.
+        let rt = event.timestamp.unix_timestamp_nanos().div_euclid(1_000_000);
+        ext.push(format!("rt={rt}"));
 
         if let Some(ref ip) = event.src_ip {
             ext.push(format!("src={}", Self::escape_extension(ip)));
@@ -405,5 +407,19 @@ mod tests {
             CefFormatter::escape_extension("line1\nline2"),
             "line1\\nline2"
         );
+    }
+
+    #[test]
+    fn test_cef_rt_is_epoch_millis() {
+        let event =
+            sample_event().with_timestamp(time::macros::datetime!(2026-01-02 03:04:05.1234 UTC));
+        let result = CefFormatter.format(&event, &sample_config()).unwrap();
+        assert!(result.contains("rt=1767323045123"), "{result}");
+
+        // Pre-epoch instants floor, like chrono's `timestamp_millis`.
+        let event =
+            sample_event().with_timestamp(time::macros::datetime!(1969-12-31 23:59:59.9995 UTC));
+        let result = CefFormatter.format(&event, &sample_config()).unwrap();
+        assert!(result.contains("rt=-1 "), "{result}");
     }
 }

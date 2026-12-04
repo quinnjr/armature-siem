@@ -1,8 +1,8 @@
 //! SIEM event types and structures
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 /// Severity level for SIEM events
@@ -138,8 +138,12 @@ pub struct SiemEvent {
     /// Unique event ID
     pub id: String,
 
-    /// Timestamp when event occurred
-    pub timestamp: DateTime<Utc>,
+    /// Timestamp when event occurred (UTC).
+    ///
+    /// Serialised as RFC 3339 in UTC with a `Z` suffix, e.g.
+    /// `"2026-01-02T03:04:05.123Z"`.
+    #[serde(with = "crate::rfc3339")]
+    pub timestamp: OffsetDateTime,
 
     /// Event type/name (e.g., "user.login", "file.access")
     pub event_type: String,
@@ -269,7 +273,7 @@ impl SiemEvent {
     pub fn new(event_type: impl Into<String>) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
-            timestamp: Utc::now(),
+            timestamp: OffsetDateTime::now_utc(),
             event_type: event_type.into(),
             category: EventCategory::default(),
             severity: SiemSeverity::default(),
@@ -539,9 +543,11 @@ impl SiemEvent {
         self
     }
 
-    /// Set timestamp
-    pub fn with_timestamp(mut self, timestamp: DateTime<Utc>) -> Self {
-        self.timestamp = timestamp;
+    /// Set timestamp (normalised to UTC when representable in UTC).
+    pub fn with_timestamp(mut self, timestamp: OffsetDateTime) -> Self {
+        self.timestamp = timestamp
+            .checked_to_offset(UtcOffset::UTC)
+            .unwrap_or(timestamp);
         self
     }
 
@@ -549,6 +555,25 @@ impl SiemEvent {
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = id.into();
         self
+    }
+}
+
+/// Convert the `chrono::DateTime<Utc>` timestamp of an `armature-audit` 0.6
+/// event to `OffsetDateTime`.
+///
+/// `armature-audit` 0.6 still exposes chrono; only inherent methods of its
+/// timestamp are used here, so this crate needs no chrono dependency. An
+/// instant outside `time`'s range (years -9999..=9999) saturates to the
+/// nearest representable one; a chrono leap-second fraction (>= 1s) is
+/// clamped to the last nanosecond of the second.
+#[cfg(feature = "audit")]
+fn audit_timestamp(audit: &armature_audit::AuditEvent) -> OffsetDateTime {
+    let secs = audit.timestamp.timestamp();
+    let nanos = audit.timestamp.timestamp_subsec_nanos().min(999_999_999);
+    match OffsetDateTime::from_unix_timestamp(secs) {
+        Ok(at) => at.replace_nanosecond(nanos).unwrap_or(at),
+        Err(_) if secs < 0 => time::PrimitiveDateTime::MIN.assume_utc(),
+        Err(_) => time::PrimitiveDateTime::MAX.assume_utc(),
     }
 }
 
@@ -571,7 +596,7 @@ impl From<armature_audit::AuditEvent> for SiemEvent {
 
         let mut event = SiemEvent::new(&audit.event_type)
             .with_id(&audit.id)
-            .with_timestamp(audit.timestamp)
+            .with_timestamp(audit_timestamp(&audit))
             .category(EventCategory::Web)
             .severity(severity)
             .outcome(outcome)
@@ -620,6 +645,62 @@ impl From<armature_audit::AuditEvent> for SiemEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::macros::datetime;
+
+    fn fixed_event() -> SiemEvent {
+        SiemEvent::new("user.login")
+            .with_id("evt-1")
+            .with_timestamp(datetime!(2026-01-02 03:04:05.12 UTC))
+    }
+
+    #[test]
+    fn test_timestamp_wire_format_is_byte_identical_to_chrono() {
+        let json = serde_json::to_string(&fixed_event()).unwrap();
+        assert!(
+            json.starts_with(r#"{"id":"evt-1","timestamp":"2026-01-02T03:04:05.120Z","#),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn test_chrono_serialised_events_still_load() {
+        let json = serde_json::to_string(&fixed_event()).unwrap();
+        for (old, expected) in [
+            (
+                "2026-01-02T03:04:05.120Z",
+                datetime!(2026-01-02 03:04:05.12 UTC),
+            ),
+            ("2026-01-02T03:04:05Z", datetime!(2026-01-02 03:04:05 UTC)),
+            (
+                "2026-01-02T05:04:05.123456+02:00",
+                datetime!(2026-01-02 03:04:05.123456 UTC),
+            ),
+        ] {
+            let old_json = json.replace("2026-01-02T03:04:05.120Z", old);
+            let event: SiemEvent = serde_json::from_str(&old_json).unwrap();
+            assert_eq!(event.timestamp, expected);
+            assert_eq!(event.timestamp.offset(), UtcOffset::UTC);
+        }
+    }
+
+    #[test]
+    fn test_with_timestamp_normalises_to_utc() {
+        let event = SiemEvent::new("x").with_timestamp(datetime!(2026-01-02 05:04:05 +02:00));
+        assert_eq!(event.timestamp.offset(), UtcOffset::UTC);
+        assert_eq!(event.timestamp, datetime!(2026-01-02 03:04:05 UTC));
+    }
+
+    #[cfg(feature = "audit")]
+    #[test]
+    fn test_audit_event_timestamp_is_preserved() {
+        let audit = armature_audit::AuditEvent::new("user.login");
+        let secs = audit.timestamp.timestamp();
+        let nanos = audit.timestamp.timestamp_subsec_nanos();
+        let event = SiemEvent::from(audit);
+        assert_eq!(event.timestamp.unix_timestamp(), secs);
+        assert_eq!(event.timestamp.nanosecond(), nanos);
+        assert_eq!(event.timestamp.offset(), UtcOffset::UTC);
+    }
 
     #[test]
     fn test_event_creation() {
