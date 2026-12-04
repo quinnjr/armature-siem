@@ -9,14 +9,17 @@ Earlier changes are recorded in the workspace [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
 ### Changed
 
+- Requires `armature-audit` 0.7, `armature-core` 0.14.
 - **Breaking:** replaced `chrono` with `time` 0.3 (`chrono` is unmaintained, RUSTSEC-2026-0543); this crate no longer depends on `chrono`. Changed public API:
   - `SiemEvent::timestamp`: `chrono::DateTime<Utc>` → `time::OffsetDateTime` (UTC).
   - `SiemEvent::with_timestamp(timestamp)`: `chrono::DateTime<Utc>` → `time::OffsetDateTime`; the value is normalised to UTC.
   - New `SiemError::InvalidTimestamp(String)` variant (not retried), returned by the syslog, ECS and LEEF formatters and Sentinel signing when a timestamp cannot be represented in UTC. Exhaustive matches on `SiemError` need an arm for it.
   - Output is byte-identical to before: `SiemEvent`'s serde form still writes `timestamp` as chrono did (RFC 3339, UTC, `Z`, 0/3/6/9 fractional digits) and events serialised by earlier versions still load; syslog/ECS `@timestamp`/LEEF `devTime` keep chrono's `to_rfc3339()` form (`+00:00` suffix), CEF `rt` stays epoch milliseconds, Splunk HEC `time` stays epoch seconds, and the Sentinel `x-ms-date` header and `SharedKey` signature keep the RFC 1123 date (`Mon, 15 Jan 2024 12:00:00 GMT`).
-  - `From<armature_audit::AuditEvent>` still accepts `armature-audit` 0.6 events (whose timestamp is chrono-typed) and converts the timestamp to `OffsetDateTime`.
+  - The `audit` feature now requires `armature-audit` 0.7, whose `AuditEvent::timestamp` is a `time::OffsetDateTime`; `From<armature_audit::AuditEvent>` carries it over unchanged.
   - Migration: replace `chrono::Utc::now()` with `time::OffsetDateTime::now_utc()` when building events, and handle `SiemError::InvalidTimestamp` in exhaustive matches.
 
 - The TLS syslog connector now uses rustls's `aws-lc-rs` crypto provider instead of `ring` (rustls 0.23.48 deprecated `ring`: no post-quantum key exchange).
