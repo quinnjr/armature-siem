@@ -57,6 +57,11 @@ pub enum SiemError {
     /// Timeout
     #[error("Operation timed out after {0}ms")]
     Timeout(u64),
+
+    /// An event timestamp cannot be rendered in the required format (it is
+    /// outside the range representable in UTC).
+    #[error("Invalid timestamp: {0}")]
+    InvalidTimestamp(String),
 }
 
 /// Result type for SIEM operations

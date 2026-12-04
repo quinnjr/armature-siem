@@ -37,7 +37,7 @@ impl EventFormatter for JsonFormatter {
         // For Splunk HEC, wrap in HEC format
         if config.provider == crate::SiemProvider::Splunk {
             let hec_event = SplunkHecEvent {
-                time: event.timestamp.timestamp(),
+                time: event.timestamp.unix_timestamp(),
                 host: Self::get_hostname(),
                 source: config.source.as_deref(),
                 sourcetype: config.source_type.as_deref(),
@@ -133,5 +133,17 @@ mod tests {
         // Should be newline-delimited for Splunk
         let lines: Vec<&str> = result.lines().collect();
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn test_splunk_hec_time_is_epoch_seconds() {
+        let event =
+            sample_event().with_timestamp(time::macros::datetime!(2026-01-02 03:04:05.1234 UTC));
+        let config = SiemConfig {
+            provider: SiemProvider::Splunk,
+            ..Default::default()
+        };
+        let result = JsonFormatter.format(&event, &config).unwrap();
+        assert!(result.starts_with(r#"{"time":1767323045,"#), "{result}");
     }
 }

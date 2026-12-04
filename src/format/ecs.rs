@@ -4,7 +4,7 @@
 //! Elasticsearch, Elastic Security, and Elastic SIEM.
 
 use super::EventFormatter;
-use crate::{SiemConfig, SiemEvent, SiemResult};
+use crate::{SiemConfig, SiemError, SiemEvent, SiemResult};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -336,7 +336,9 @@ impl EventFormatter for EcsFormatter {
         };
 
         let ecs_event = EcsEvent {
-            timestamp: event.timestamp.to_rfc3339(),
+            timestamp: crate::rfc3339::format_offset(event.timestamp).ok_or_else(|| {
+                SiemError::InvalidTimestamp(format!("{} is out of range in UTC", event.timestamp))
+            })?,
             message: event.message.as_deref(),
             event: EcsEventField {
                 id: &event.id,
@@ -421,5 +423,16 @@ mod tests {
     fn test_ecs_content_type() {
         let formatter = EcsFormatter;
         assert_eq!(formatter.content_type(), "application/json");
+    }
+
+    #[test]
+    fn test_ecs_timestamp_matches_chrono_to_rfc3339() {
+        let event =
+            sample_event().with_timestamp(time::macros::datetime!(2026-01-02 03:04:05.1234 UTC));
+        let result = EcsFormatter.format(&event, &sample_config()).unwrap();
+        assert!(
+            result.starts_with(r#"{"@timestamp":"2026-01-02T03:04:05.123400+00:00""#),
+            "{result}"
+        );
     }
 }
