@@ -558,25 +558,6 @@ impl SiemEvent {
     }
 }
 
-/// Convert the `chrono::DateTime<Utc>` timestamp of an `armature-audit` 0.6
-/// event to `OffsetDateTime`.
-///
-/// `armature-audit` 0.6 still exposes chrono; only inherent methods of its
-/// timestamp are used here, so this crate needs no chrono dependency. An
-/// instant outside `time`'s range (years -9999..=9999) saturates to the
-/// nearest representable one; a chrono leap-second fraction (>= 1s) is
-/// clamped to the last nanosecond of the second.
-#[cfg(feature = "audit")]
-fn audit_timestamp(audit: &armature_audit::AuditEvent) -> OffsetDateTime {
-    let secs = audit.timestamp.timestamp();
-    let nanos = audit.timestamp.timestamp_subsec_nanos().min(999_999_999);
-    match OffsetDateTime::from_unix_timestamp(secs) {
-        Ok(at) => at.replace_nanosecond(nanos).unwrap_or(at),
-        Err(_) if secs < 0 => time::PrimitiveDateTime::MIN.assume_utc(),
-        Err(_) => time::PrimitiveDateTime::MAX.assume_utc(),
-    }
-}
-
 #[cfg(feature = "audit")]
 impl From<armature_audit::AuditEvent> for SiemEvent {
     fn from(audit: armature_audit::AuditEvent) -> Self {
@@ -596,7 +577,7 @@ impl From<armature_audit::AuditEvent> for SiemEvent {
 
         let mut event = SiemEvent::new(&audit.event_type)
             .with_id(&audit.id)
-            .with_timestamp(audit_timestamp(&audit))
+            .with_timestamp(audit.timestamp)
             .category(EventCategory::Web)
             .severity(severity)
             .outcome(outcome)
@@ -694,11 +675,9 @@ mod tests {
     #[test]
     fn test_audit_event_timestamp_is_preserved() {
         let audit = armature_audit::AuditEvent::new("user.login");
-        let secs = audit.timestamp.timestamp();
-        let nanos = audit.timestamp.timestamp_subsec_nanos();
+        let at = audit.timestamp;
         let event = SiemEvent::from(audit);
-        assert_eq!(event.timestamp.unix_timestamp(), secs);
-        assert_eq!(event.timestamp.nanosecond(), nanos);
+        assert_eq!(event.timestamp, at);
         assert_eq!(event.timestamp.offset(), UtcOffset::UTC);
     }
 
